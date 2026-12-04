@@ -491,6 +491,8 @@ interface ExecuteAgentManager {
   send: (sessionId: string, text: string) => unknown;
   get: (sessionId: string) => ManagedSession | undefined;
   reclaimSubprocess: (sessionId: string) => boolean;
+  /** 已被清出記憶體的 session 重建（額度等待好幾小時後接續會用到）。 */
+  reattach?: (sessionId: string) => ManagedSession | undefined;
 }
 
 /**
@@ -508,9 +510,17 @@ export function makeExecuteDeps(
   const continuing = new Set<string>();
   // 搶背景槽 → 送出 prompt → 持有槽直到本回合結束（result／子程序結束／保底逾時）。
   // 開工（start）與額度刷新後的接續（attachDone）共用。
-  const sendInSlot = (s: any, prompt: string, label: string): void => {
+  // 搶到槽時才取得 session 物件：額度等待可能好幾小時，期間舊物件可能已被清出記憶體（監聽器全被移除），
+  // 要用 get／reattach 拿到現在的物件，並讓呼叫端在送出前把自己的監聽器掛上去（beforeSend）。
+  const sendInSlot = (
+    sessionId: string, prompt: string, label: string,
+    beforeSend?: (s: any) => void, onMissing?: () => void,
+  ): void => {
     void withBackgroundSlot(() => new Promise<void>((releaseSlot) => {
-        if (phase.get(s.id) === "abandoned") { phase.delete(s.id); releaseSlot(); return; }
+        if (phase.get(sessionId) === "abandoned") { phase.delete(sessionId); releaseSlot(); return; }
+        const s: any = am.get(sessionId) ?? am.reattach?.(sessionId);
+        if (!s) { phase.delete(sessionId); releaseSlot(); onMissing?.(); return; }
+        beforeSend?.(s);
         phase.set(s.id, "sent");
         let settled = false;
         const finish = () => {
@@ -555,11 +565,11 @@ export function makeExecuteDeps(
       // 給 UI 連結），但真正 send 延到搶到槽才發，槽持有到 result/逾時才 release。
       // send 延到槽內（下一個 microtask 起），故 startExecute 隨後同步呼叫的 attachDone
       // 監聽器一定先於 send 掛上，不漏事件。
-      sendInSlot(s, buildExecutePrompt(buildDispatchBrief(item)), `execute:${item.agentId}`);
+      sendInSlot(s.id, buildExecutePrompt(buildDispatchBrief(item)), `execute:${item.agentId}`);
       return s.id;
     },
     attachDone: (subSessionId, cb) => {
-      const s = am.get(subSessionId);
+      let s: any = am.get(subSessionId); // 額度接續後可能換成新的 session 物件
       if (!s) { cb("（子 session 不存在）", false); return; }
       let collected = "";
       let streamed = "";
@@ -602,13 +612,20 @@ export function makeExecuteDeps(
             quotaResumes++;
             noteUsageLimitHit(); // 若 rate_limit_event 已帶刷新時間，這裡不會縮短它
             deadline.clear();
+            // 先拆監聽：槽持有者接著會回收子程序（stop → status closed），等待期間也可能被 TTL 回收；
+            // 那些 closed 不可被當成「交出結果前就異常結束」。
+            s.removeListener("event", onEvent);
             streamed = "";
             collected = "";
             whenUsageResumes(() => {
               if (settled) return;
               deadline = makeDeadline();
               phase.set(subSessionId, "queued");
-              sendInSlot(s, EXECUTE_QUOTA_RESUME_PROMPT, `execute-resume:${subSessionId.slice(0, 8)}`);
+              sendInSlot(
+                subSessionId, EXECUTE_QUOTA_RESUME_PROMPT, `execute-resume:${subSessionId.slice(0, 8)}`,
+                (cur) => { s = cur; cur.on("event", onEvent); },
+                () => finish("（額度刷新後要接續，但找不到這個子 session）", false),
+              );
             });
             return;
           }

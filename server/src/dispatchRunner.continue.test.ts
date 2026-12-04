@@ -194,3 +194,45 @@ describe("非同步外包撞額度 → 暫停、刷新後接續（2026-12-04）"
     g.__resetUsageGuardForTest();
   });
 });
+
+describe("額度等待期間子程序被回收／session 被清出記憶體（貼近正式 agentManager）", () => {
+  it("回收時發出 closed 不會被當成異常結束；接續時換成新的 session 物件也收得到結果", async () => {
+    const g = await import("./usageGuard.js");
+    g.__resetUsageGuardForTest();
+    g.__setUsageGuardNotifierForTest(async () => true);
+    let cur = makeSession("real-1");
+    let inMemory = true; // 正式 agentManager：被清出記憶體後 get 回 undefined，要 reattach 才重建
+    const am = {
+      start: vi.fn(() => cur),
+      send: vi.fn(),
+      get: vi.fn((id: string) => (inMemory && id === cur.id ? cur : undefined)),
+      // 正式版：回收 = session.stop() → 發出 status closed
+      reclaimSubprocess: vi.fn(() => { cur.emit("event", { type: "status", payload: "closed" }); return true; }),
+      reattach: vi.fn((id: string) => { if (id !== cur.id) return undefined; inMemory = true; return cur; }),
+    };
+    const deps = makeExecuteDeps(am as any, () => ({ idleMs: 10_000, hardMs: 20_000 }));
+    const done: ExecuteDone[] = [];
+    startExecute([item], "ws1", "pm1", (d) => done.push(d), deps);
+    await tick();
+
+    g.observeRateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: (Date.now() - g.RESUME_GRACE_MS + 60) / 1000 });
+    turn(cur, "You've hit your 5-hour limit · resets 2:40am (Asia/Taipei)");
+    await tick(); await tick();
+    expect(done).toHaveLength(0); // closed 不可觸發「異常結束」回報
+
+    // 等待期間 session 被清出記憶體 → 接續時是新物件
+    const old = cur;
+    old.removeAllListeners();
+    inMemory = false;
+    cur = makeSession("real-1");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(am.send).toHaveBeenLastCalledWith("real-1", EXECUTE_QUOTA_RESUME_PROMPT);
+    expect(am.reattach).toHaveBeenCalledWith("real-1");
+
+    turn(cur, DONE);
+    await tick();
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ status: "ok", output: DONE });
+    g.__resetUsageGuardForTest();
+  });
+});

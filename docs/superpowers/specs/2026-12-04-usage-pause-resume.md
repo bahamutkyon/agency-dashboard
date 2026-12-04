@@ -45,8 +45,10 @@ status 可能值 allowed / allowed_warning / rejected；resetsAt 是 epoch 秒�
 - 修 bug：只有 status ≠ allowed 才 `noteRateLimited()`。
 
 ### 外包（execute）回合中撞額度
-- attachDone 收到結果是額度通知 → 不回報 PM、不記 failed：清掉活動逾時、台帳標 `paused_quota`，
+- attachDone 收到結果是額度通知 → 不回報 PM、不記 failed：清掉活動逾時（台帳維持進行中），
   登記 `whenUsageResumes` → 搶背景槽後對同一子 session 送「接續」訊息，重掛逾時，照常等結果。
+- 等待期間先拆掉監聽：回收子程序（stop → status closed）不可被當成異常結束；session 可能被清出記憶體，
+  接續時在槽內用 get／reattach 取得現在的物件，送出前重新掛上監聽。
 - 每件最多因額度接續 3 次，超過才當失敗回報。
 
 ### 自走迴圈撞額度
@@ -59,4 +61,5 @@ status 可能值 allowed / allowed_warning / rejected；resetsAt 是 epoch 秒�
 - consult（同步諮詢）撞額度：維持現狀（標 error，PM 自行處理）。
 - 排程任務回合中撞額度：維持現狀。
 - server 在暫停期間重啟：外包的接續登記會遺失（與現有「重啟會丟在途外包」同一限制）；自走 run 由既有 autoResumeOnBoot 撿回。
+- 排程在暫停期間觸發會排隊等開工；若暫停跨過下一次觸發（只有 7 天額度用完的多日暫停才可能），刷新後會跑兩次。目前排程都是每週一次，先不處理。
 - 終端機 Claude Code 對話。
