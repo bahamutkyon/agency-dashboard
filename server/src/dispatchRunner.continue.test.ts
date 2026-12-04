@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import {
   makeExecuteDeps, startExecute, runOneExecuteAsConsult, shouldContinueExecute,
   EXECUTE_CONTINUE_PROMPT, EXECUTE_MAX_CONTINUATIONS, SELF_CHECK_MARKER, type ExecuteDone,
+  EXECUTE_QUOTA_RESUME_PROMPT, EXECUTE_MAX_QUOTA_RESUMES,
 } from "./dispatchRunner.js";
 import type { DispatchItem } from "./dispatchParser.js";
 import { __resetBackgroundLimiterForTest, backgroundLimiterStats } from "./backgroundLimiter.js";
@@ -40,7 +41,7 @@ const turn = (s: any, text: string, payload: any = {}) => {
   s.emit("event", { type: "result", payload });
 };
 
-beforeEach(() => { __resetBackgroundLimiterForTest(); });
+beforeEach(async () => { __resetBackgroundLimiterForTest(); const g = await import("./usageGuard.js"); g.__resetUsageGuardForTest(); g.__setUsageGuardNotifierForTest(async () => true); });
 
 describe("shouldContinueExecute", () => {
   it("沒附自驗、結果正常、次數未滿 → 續跑", () => {
@@ -56,6 +57,10 @@ describe("shouldContinueExecute", () => {
     expect(shouldContinueExecute({}, "", 0)).toBe(false);
     expect(shouldContinueExecute({ is_error: true }, "做到一半出錯", 0)).toBe(false);
     expect(shouldContinueExecute({}, "You've hit your session limit · resets 9pm", 0)).toBe(false);
+    // 2026-12-03 實際出現的字樣（舊正規表示式漏掉 5-hour）
+    expect(shouldContinueExecute({}, "You've hit your 5-hour limit · resets 2:40am (Asia/Taipei)", 0)).toBe(false);
+    expect(shouldContinueExecute({}, "You've hit your weekly limit · resets Mon 9am", 0)).toBe(false);
+    expect(shouldContinueExecute({}, "You've hit your 5-hour limit.", 0)).toBe(false); // 沒帶「· resets」也要認得
   });
 });
 
@@ -131,5 +136,61 @@ describe("同步外包（自主迴圈）", () => {
     expect(res.status).toBe("ok");
     expect(res.output).toBe(DONE);
     expect(sent).toHaveLength(2);
+  });
+});
+
+describe("非同步外包撞額度 → 暫停、刷新後接續（2026-12-04）", () => {
+  async function pauseBriefly(ms = 60) {
+    const g = await import("./usageGuard.js");
+    g.__resetUsageGuardForTest();
+    g.__setUsageGuardNotifierForTest(async () => true);
+    g.observeRateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: (Date.now() - g.RESUME_GRACE_MS + ms) / 1000 });
+    return g;
+  }
+  const LIMIT = "You've hit your 5-hour limit · resets 2:40am (Asia/Taipei)";
+
+  it("回合結果是額度通知 → 不回報 PM、釋放槽；刷新後送接續訊息，做完才交付", async () => {
+    const g = await pauseBriefly();
+    const s = makeSession("quota-1");
+    const { am, done } = launch(s);
+    await new Promise((r) => setTimeout(r, 100)); // 開工前就在暫停 → 等到恢復才送出
+    expect(am.send).toHaveBeenCalledTimes(1);
+
+    await pauseBriefly(); // 做到一半又撞額度
+    turn(s, LIMIT);
+    await tick();
+    expect(done).toHaveLength(0);
+    expect(backgroundLimiterStats().running).toBe(0); // 等待期間不佔槽
+    expect(am.send).toHaveBeenCalledTimes(1);
+
+    await new Promise((r) => setTimeout(r, 100)); // 額度刷新
+    expect(am.send).toHaveBeenCalledTimes(2);
+    expect(am.send).toHaveBeenLastCalledWith("quota-1", EXECUTE_QUOTA_RESUME_PROMPT);
+
+    turn(s, DONE);
+    await tick();
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ status: "ok", output: DONE });
+    g.__resetUsageGuardForTest();
+  });
+
+  it(`同一件撞額度超過 ${EXECUTE_MAX_QUOTA_RESUMES} 次 → 才當失敗回報`, async () => {
+    const g = await pauseBriefly(20);
+    const s = makeSession("quota-2");
+    const { am, done } = launch(s);
+    await new Promise((r) => setTimeout(r, 60));
+    for (let i = 0; i < EXECUTE_MAX_QUOTA_RESUMES; i++) {
+      await pauseBriefly(20); // 真實情況：同一回合先到 rate_limit_event（帶刷新時間），再到額度通知
+      turn(s, LIMIT);
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    expect(done).toHaveLength(0);
+    await pauseBriefly(20);
+    turn(s, LIMIT);
+    await tick();
+    expect(done).toHaveLength(1);
+    expect(done[0].status).toBe("error");
+    expect(am.send).toHaveBeenCalledTimes(1 + EXECUTE_MAX_QUOTA_RESUMES);
+    g.__resetUsageGuardForTest();
   });
 });

@@ -3,6 +3,8 @@ import type { DispatchItem } from "./dispatchParser.js";
 import { shouldAutoApprove } from "./autonomyPolicy.js";
 import { dispatchNeedsApproval } from "./dispatchRisk.js";
 import { notify } from "./notifier.js";
+import { isUsagePaused, whenUsageResumes, noteUsageLimitHit } from "./usageGuard.js";
+import { isUsageLimitText } from "./dispatchRunner.js";
 import {
   createRun, getRun, updateRunStatus, incrementStep,
   createPendingAction, getPendingAction, decidePendingAction, markActionExecuted,
@@ -208,6 +210,24 @@ function sleepMs(ms: number): Promise<void> {
   });
 }
 
+/** 額度暫停的 last_error 前綴：resume 時用來確認 run 仍是因額度而停（沒被使用者停掉或手動接續）。 */
+export const QUOTA_PAUSE_NOTE = "額度暫停：等 Claude 額度刷新後自動接續";
+
+/** 額度快滿／已撞額度：暫停 run（不算步數），刷新後延長截止時間並自動 resume。 */
+function pauseForQuota(runId: string, deps: AutonomyDeps): void {
+  const pausedAt = deps.now();
+  updateRunStatus(runId, "paused", QUOTA_PAUSE_NOTE);
+  activeDeps.delete(runId);
+  emitRun(deps, runId);
+  whenUsageResumes(() => {
+    const r = getRun(runId);
+    if (!r || r.status !== "paused" || r.lastError !== QUOTA_PAUSE_NOTE) return;
+    const waited = deps.now() - pausedAt;
+    if (waited > 0) extendDeadlineBy(runId, waited);
+    void resumeRun(runId, deps).catch((e: any) => console.warn(`[autonomy] 額度刷新後接續 ${runId} 失敗:`, e?.message || e));
+  });
+}
+
 async function loop(runId: string, deps: AutonomyDeps, firstPrompt: string): Promise<void> {
   let prompt = firstPrompt;
   while (true) {
@@ -243,6 +263,9 @@ async function loop(runId: string, deps: AutonomyDeps, firstPrompt: string): Pro
       : "";
 
     const fullPrompt = `${protocolPart}\n\n${prompt}${goalSnapshotPart}`;
+
+    // 額度暫停中（5h ≥ 門檻或已撞額度）→ 不送出，暫停到刷新後自動接續。
+    if (isUsagePaused()) { pauseForQuota(runId, deps); return; }
 
     let out!: string;
     {
@@ -286,6 +309,8 @@ async function loop(runId: string, deps: AutonomyDeps, firstPrompt: string): Pro
     run = getRun(runId);
     if (!run || run.status !== "running") return;
     if (!out) { finalize(deps, runId, "error", "session 消失（sendTurn 回空字串）"); return; }
+    // 回覆其實是額度通知 → 不算步數、不當成「沒有 ACTION」去重送；暫停到刷新。
+    if (isUsageLimitText(out)) { noteUsageLimitHit(); pauseForQuota(runId, deps); return; }
     incrementStep(runId);
     const action = pickAction(parseActions(out));
 

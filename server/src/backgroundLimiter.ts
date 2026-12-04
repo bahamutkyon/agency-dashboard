@@ -19,6 +19,8 @@
  * 安全保證：withBackgroundSlot 一定在 finally release（fn 拋錯往外拋、但槽必還）。
  */
 
+import { usagePauseUntil } from "./usageGuard.js";
+
 /** 預設背景併發上限。 */
 const DEFAULT_BG_CONCURRENCY = 3;
 /** rate-limit 撞牆後、未給 retryAfter 時的預設退避時長（毫秒）。 */
@@ -64,11 +66,12 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-/** 若仍在退避窗內就等到退避結束（迴圈處理退避在等待期間被延長的情況）。 */
+/** 若仍在退避窗或額度暫停內就等到結束（迴圈處理等待期間被延長的情況）。 */
 async function waitForBackoff(): Promise<void> {
   // 迴圈：退避可能在睡眠期間被 noteRateLimited 再往後推。
   while (true) {
-    const remain = backoffUntil - Date.now();
+    // 額度暫停（usageGuard：5h 快滿或已撞額度）與 rate-limit 退避取較晚者。
+    const remain = Math.max(backoffUntil, usagePauseUntil()) - Date.now();
     if (remain <= 0) return;
     await sleep(remain);
   }

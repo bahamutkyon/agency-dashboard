@@ -13,6 +13,7 @@
  *  5. 額度用盡 / is_error 的結果 → 失敗，不是完成
  *  6. 還在排背景槽時就被放棄 → 搶到槽後不再送出
  */
+import { __resetUsageGuardForTest, __setUsageGuardNotifierForTest } from "./usageGuard.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "node:events";
 import {
@@ -51,7 +52,7 @@ function launch(session: any, limits: { idleMs: number; hardMs: number }) {
   return { am, done };
 }
 
-beforeEach(() => { __resetBackgroundLimiterForTest(); });
+beforeEach(() => { __resetBackgroundLimiterForTest(); __resetUsageGuardForTest(); __setUsageGuardNotifierForTest(async () => true); });
 
 describe("非同步外包（makeExecuteDeps）", () => {
   it("持續有活動 → 超過 idle 多倍仍不逾時，最後正常交付", async () => {
@@ -116,14 +117,15 @@ describe("非同步外包（makeExecuteDeps）", () => {
     expect(done[0].output).toContain("做到一半");
   });
 
-  it("結果其實是額度用盡通知 → 失敗（舊版記成完成）", async () => {
+  it("結果其實是額度用盡通知 → 不記成完成、也不立刻回報（2026-12-04 起改成等刷新後接續，見 dispatchRunner.continue.test）", async () => {
     const s = makeSession("limit-1");
-    const { done } = launch(s, { idleMs: 10_000, hardMs: 20_000 });
+    const { am, done } = launch(s, { idleMs: 10_000, hardMs: 20_000 });
     await tick();
     s.emit("event", { type: "message", payload: { content: "You've hit your session limit · resets 9pm (Asia/Taipei)" } });
     s.emit("event", { type: "result", payload: { is_error: false } });
     await tick();
-    expect(done[0].status).toBe("error");
+    expect(done).toHaveLength(0);
+    expect(am.send).toHaveBeenCalledTimes(1); // 沒有把額度通知當進度去催「繼續」
   });
 
   it("CLI 標 is_error 的結果 → 失敗", async () => {

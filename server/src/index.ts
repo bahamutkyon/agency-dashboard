@@ -40,6 +40,8 @@ import { cockpitRouter } from "./routes/cockpit.js";
 import { researchRouter } from "./routes/research.js";
 import { guardRouter } from "./routes/guard.js";
 import { pauseRunningRunsOnBoot, autoResumeOnBoot } from "./autonomyRunner.js";
+import { restoreUsagePause } from "./usageGuard.js";
+import { usageTracker } from "./usageTracker.js";
 import { listActiveRuns, expireStalePendingActions } from "./store/autonomy.js";
 import { makeDeps as makeAutonomyDeps } from "./routes/autonomy.js";
 import { logActivity, pruneActivity } from "./store/activity.js";
@@ -289,6 +291,8 @@ if (!process.env.VITEST) server.listen(PORT, REMOTE_CFG.bindHost, () => {
   cleanupOrphanPromptFiles();
   // 產生 PreToolUse hook 的 --settings 檔（SHELLWARD_GATE=off 則不寫、不注入）。
   initGuardSettings(PORT);
+  // 重啟前若已撞額度且還沒刷新 → 還原暫停（排程／自走／外包開工前都會先等）。必須在 scheduler.init 之前。
+  try { restoreUsagePause(usageTracker.summary().rateLimit); } catch (e: any) { console.warn("[usageGuard] restore", e?.message); }
   scheduler.init();
   scheduler.onFire((s) => {
     io.emit("schedule:fired", { id: s.id, lastRunAt: s.lastRunAt });

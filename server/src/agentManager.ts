@@ -936,11 +936,10 @@ export class AgentManager {
           console.warn(`[agentManager] failed to save tool_image:`, e.message);
         }
       } else if (evt.type === "rate_limit") {
-        usageTracker.recordRateLimit(evt.payload);
-        // 撞到 rate limit → 觸發全域背景退避，讓所有背景/批量子系統自動暫緩，
-        // 不繼續火上加油打爆額度。互動聊天不經過限流器、不受影響。
-        // 用預設退避（不吃 resetsAt，避免把軟訊號當成數小時 lockout 凍住背景）。
-        noteRateLimited();
+        // CLI 每回合都會吐 rate_limit_event（allowed 也吐）。用量交給 usageGuard 判斷要不要暫停
+        //（5h ≥ 門檻或已撞額度 → 暫停到刷新）；只有真的 rejected 才額外觸發短退避。
+        // 互動聊天不經過限流器、不受影響。
+        if (usageTracker.recordRateLimit(evt.payload)) noteRateLimited();
       } else if (evt.type === "tool_call" || evt.type === "tool_result") {
         const wsId = (s as any).workspaceId as string | undefined;
         const row = recordToolActivity({ id: s.id, agentId: s.agentId, workspaceId: wsId || "" }, evt);

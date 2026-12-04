@@ -178,3 +178,23 @@ describe("錯誤處理 — 必 release", () => {
     expect(backgroundLimiterStats().running).toBe(0);
   });
 });
+
+describe("額度暫停（usageGuard）", () => {
+  it("暫停中 → 背景工作等到額度刷新才開工", async () => {
+    const g = await import("./usageGuard.js");
+    g.__resetUsageGuardForTest();
+    g.__setUsageGuardNotifierForTest(async () => true);
+    // 假的「已撞額度」：刷新時間 = 現在 - 寬限 + 80ms → 約 80ms 後恢復
+    const resetsAt = (Date.now() - g.RESUME_GRACE_MS + 80) / 1000;
+    g.observeRateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt });
+    expect(g.isUsagePaused()).toBe(true);
+    let ran = false;
+    const p = withBackgroundSlot(async () => { ran = true; });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ran).toBe(false);
+    await p;
+    expect(ran).toBe(true);
+    expect(g.isUsagePaused()).toBe(false);
+    g.__resetUsageGuardForTest();
+  });
+});

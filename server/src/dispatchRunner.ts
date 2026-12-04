@@ -1,6 +1,7 @@
 import { agentManager } from "./agentManager.js";
 import { turnMatches } from "./agentSession.js";
 import { withBackgroundSlot, markShadow } from "./backgroundLimiter.js";
+import { whenUsageResumes, noteUsageLimitHit } from "./usageGuard.js";
 import type { DispatchItem } from "./dispatchParser.js";
 import { createActivityDeadline, positiveMsFromEnv, minutesLabel, type DeadlineReason } from "./activityDeadline.js";
 import { clipMiddle } from "./textClip.js";
@@ -67,7 +68,8 @@ export function buildTimeoutOutput(messages: string[], streamed: string): string
  * 起因（實測 2026-08-11）：兩筆外包的「結果」就是這行字，卻被記成 done、當成完成報告轉給 PM。
  * 只認短訊息（真正的報告不會短到只剩這行），避免報告內文剛好提到額度而誤判。
  */
-const USAGE_LIMIT_RE = /hit your (?:session|weekly|daily|usage|monthly) limit|usage limit reached|session limit\s*·\s*resets/i;
+// 2026-12-04：補上「5-hour limit」（12-03 實際字樣，舊版漏掉）——hit your 後面允許任一個描述詞。
+const USAGE_LIMIT_RE = /hit your (?:[\w-]+ )?limit|usage limit reached|limit\s*·\s*resets/i;
 export function isUsageLimitText(text: string): boolean {
   const t = text.trim();
   return t.length > 0 && t.length < 400 && USAGE_LIMIT_RE.test(t);
@@ -99,6 +101,11 @@ export const SELF_CHECK_MARKER = "【完成自驗】";
 export const EXECUTE_MAX_CONTINUATIONS = 2;
 /** 續跑訊息（沿用官方範例的寫法：點出還缺什麼、請它繼續、被卡住就說明）。 */
 export const EXECUTE_CONTINUE_PROMPT = "你的回報裡還沒有【完成自驗】區塊，所以系統判斷這個外包任務可能還沒做完——也許你回報了進度、宣布了下一步，回合就結束了。請直接接著把剩下的部分做完；如果某一步被卡住，說明卡在哪裡、缺什麼。全部做完（或確定做不完）時，照原本的格式在最後附上【完成自驗】。";
+
+/** 外包做到一半撞到 Claude 額度、刷新後送給同一個子 session 的接續訊息。 */
+export const EXECUTE_QUOTA_RESUME_PROMPT = "剛才因為 Claude 訂閱的額度用完，你的工作在中途被打斷（最後那則額度通知是系統訊息，不是你的回報）。現在額度已經恢復。請從中斷的地方接著把原本交辦的任務做完；已經查到的不用重查。全部做完（或確定做不完）時，照原本的格式在最後附上【完成自驗】。";
+/** 同一件外包最多因額度中斷而接續幾次；超過就照實回報失敗。 */
+export const EXECUTE_MAX_QUOTA_RESUMES = 3;
 
 /** 回合結束時是否該自動續跑：結果算成功（有內容、非 is_error、非額度通知）、還沒附自驗、次數未滿。 */
 export function shouldContinueExecute(payload: any, text: string, continuations: number): boolean {
@@ -499,16 +506,10 @@ export function makeExecuteDeps(
   const phase = new Map<string, "queued" | "sent" | "abandoned">();
   // 正在自動續跑的子 session：attachDone 判定要續跑時加入，槽持有者看到就不釋放槽、不回收子程序。
   const continuing = new Set<string>();
-  return {
-    start: (item, workspaceId) => {
-      const s = am.start(item.agentId, `🛠️ 外包執行：${item.task.slice(0, 24)}`, undefined, workspaceId, false, "claude", undefined, { unattended: true });
-      phase.set(s.id, "queued");
-      // startExecute 原本「無上限」——每項立即 send 打 API，是撞爆限流的主嫌。
-      // 這裡把「送出 + 等本回合結束」包進背景槽：session 立即建立（同步回傳 subSessionId
-      // 給 UI 連結），但真正 send 延到搶到槽才發，槽持有到 result/逾時才 release。
-      // send 延到槽內（下一個 microtask 起），故 startExecute 隨後同步呼叫的 attachDone
-      // 監聽器一定先於 send 掛上，不漏事件。
-      void withBackgroundSlot(() => new Promise<void>((releaseSlot) => {
+  // 搶背景槽 → 送出 prompt → 持有槽直到本回合結束（result／子程序結束／保底逾時）。
+  // 開工（start）與額度刷新後的接續（attachDone）共用。
+  const sendInSlot = (s: any, prompt: string, label: string): void => {
+    void withBackgroundSlot(() => new Promise<void>((releaseSlot) => {
         if (phase.get(s.id) === "abandoned") { phase.delete(s.id); releaseSlot(); return; }
         phase.set(s.id, "sent");
         let settled = false;
@@ -542,8 +543,19 @@ export function makeExecuteDeps(
         const lim = limitsFn();
         const slotDeadline = createActivityDeadline({ idleMs: lim.idleMs + 60_000, hardMs: lim.hardMs + 60_000, onExpire: finish });
         s.on("event", onSlotEvent);
-        am.send(s.id, buildExecutePrompt(buildDispatchBrief(item)));
-      }), { label: `execute:${item.agentId}` });
+        am.send(s.id, prompt);
+    }), { label });
+  };
+  return {
+    start: (item, workspaceId) => {
+      const s = am.start(item.agentId, `🛠️ 外包執行：${item.task.slice(0, 24)}`, undefined, workspaceId, false, "claude", undefined, { unattended: true });
+      phase.set(s.id, "queued");
+      // startExecute 原本「無上限」——每項立即 send 打 API，是撞爆限流的主嫌。
+      // 這裡把「送出 + 等本回合結束」包進背景槽：session 立即建立（同步回傳 subSessionId
+      // 給 UI 連結），但真正 send 延到搶到槽才發，槽持有到 result/逾時才 release。
+      // send 延到槽內（下一個 microtask 起），故 startExecute 隨後同步呼叫的 attachDone
+      // 監聽器一定先於 send 掛上，不漏事件。
+      sendInSlot(s, buildExecutePrompt(buildDispatchBrief(item)), `execute:${item.agentId}`);
       return s.id;
     },
     attachDone: (subSessionId, cb) => {
@@ -554,6 +566,7 @@ export function makeExecuteDeps(
       const messages: string[] = []; // 逾時/中止時要帶回完整過程，不能只剩最後一則旁白
       let settled = false;
       let continuations = 0; // 已自動續跑次數（見 shouldContinueExecute）
+      let quotaResumes = 0; // 已因額度中斷而接續的次數
       const lim = limitsFn();
       const finish = (output: string, ok: boolean) => {
         if (settled) return;
@@ -582,6 +595,23 @@ export function makeExecuteDeps(
             }
             return;
           }
+          if (isUsageLimitText(out) && quotaResumes < EXECUTE_MAX_QUOTA_RESUMES) {
+            // 做到一半撞到 Claude 額度：不回報 PM（PM 同一份額度，回報也只會再撞一次）、不記失敗。
+            // 停掉逾時計時（暫停可能好幾小時）；槽由槽持有者照常歸還、子程序回收。
+            // 刷新後搶背景槽、對同一個子 session 送接續訊息，重掛逾時，照常等結果。
+            quotaResumes++;
+            noteUsageLimitHit(); // 若 rate_limit_event 已帶刷新時間，這裡不會縮短它
+            deadline.clear();
+            streamed = "";
+            collected = "";
+            whenUsageResumes(() => {
+              if (settled) return;
+              deadline = makeDeadline();
+              phase.set(subSessionId, "queued");
+              sendInSlot(s, EXECUTE_QUOTA_RESUME_PROMPT, `execute-resume:${subSessionId.slice(0, 8)}`);
+            });
+            return;
+          }
           const ok = executeResultOk(evt.payload, out);
           finish((out || "（執行未產出內容）") + (ok && !out.includes(SELF_CHECK_MARKER) ? noSelfCheckNote(continuations) : ""), ok);
         } else if (evt.type === "status" && (evt.payload === "error" || evt.payload === "closed")) {
@@ -589,7 +619,7 @@ export function makeExecuteDeps(
           finish(endedEarlyOutput(messages, streamed, evt.payload), false);
         }
       };
-      const deadline = createActivityDeadline({
+      const makeDeadline = () => createActivityDeadline({
         ...lim,
         // 送出前可能還在排背景槽（上限 3 個併發）：排隊期間沒有活動不算卡住，idle 從第一個事件
         //（送出當下同步發出的 status starting/busy）才開始計；hard 上限從現在起算，排隊也算在內。
@@ -603,6 +633,7 @@ export function makeExecuteDeps(
           try { s.stop?.(); } catch { /* 停止失敗不影響回報 */ }
         },
       });
+      let deadline = makeDeadline();
       s.on("event", onEvent);
     },
   };

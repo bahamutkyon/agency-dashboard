@@ -9,6 +9,7 @@ import { isCodexAvailable } from "../codexProcess.js";
 import { isGeminiAvailable } from "../geminiProcess.js";
 import { gateMode, listGuardDecisions } from "../guard.js";
 import { backgroundLimiterStats } from "../backgroundLimiter.js";
+import { usageGuardStats } from "../usageGuard.js";
 import { isNotifierConfigured, getNotifierLastResult, notify, discoverChatId, getNotifierStatus, writeNotifierConfig } from "../notifier.js";
 import { suspendTelegramPoller } from "../telegramPoller.js";
 import { getClaudeHealth, probeClaudeAuth } from "../claudeHealth.js";
@@ -26,7 +27,7 @@ export function buildMiscRouter(remoteCfg: ReturnType<typeof import("../remoteAc
 
   // 背景限流觀測端點 — 回傳 backgroundLimiter 的即時狀態（running/queued/backoffUntil/limit）。
   // 前端 DelegationsPanel 定期輪詢此端點顯示「背景槽 N/M 使用中 · 排隊 K」等資訊。
-  router.get("/system/limiter", (_req, res) => res.json(backgroundLimiterStats()));
+  router.get("/system/limiter", (_req, res) => res.json({ ...backgroundLimiterStats(), usage: usageGuardStats() }));
 
   // Claude CLI 登入健康度：前端橫幅輪詢（status: unknown/ok/auth_failed＋修復步驟）。
   // modelsSeen：這次啟動以來同事們實際跑在哪些模型（CLI 回報），用來確認新模型真的有套用。

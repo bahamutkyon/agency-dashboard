@@ -4,6 +4,7 @@
  */
 import { recordUsageTurn, recordRateLimitState, getUsageSummary } from "./store.js";
 import { setOneShotUsageRecorder } from "./claudeOneShot.js";
+import { observeRateLimit, effectiveRateLimitState } from "./usageGuard.js";
 
 function todayStr(): string {
   // Use local date (sv-SE locale produces YYYY-MM-DD) so UTC+8 users don't
@@ -30,14 +31,17 @@ class UsageTracker {
     }, source);
   }
 
-  recordRateLimit(evt: any) {
-    const info = evt.rate_limit_info;
-    if (!info) return;
-    recordRateLimitState({
-      status: String(info.status || ""),
-      rateLimitType: String(info.rateLimitType || ""),
-      resetsAt: Number(info.resetsAt || 0),
-    });
+  /**
+   * 收一筆 rate_limit_event：存有效狀態（任一視窗 rejected 就記它）、餵給 usageGuard。
+   * 回傳 true = 真的被拒（status rejected），呼叫端才需要觸發背景退避。
+   * CLI 每回合都會吐這個事件（allowed 也吐），不能一律當成撞限流。
+   */
+  recordRateLimit(evt: any): boolean {
+    const info = evt?.rate_limit_info;
+    if (!info) return false;
+    recordRateLimitState(effectiveRateLimitState(info));
+    observeRateLimit(info);
+    return info.status === "rejected";
   }
 
   summary() {
