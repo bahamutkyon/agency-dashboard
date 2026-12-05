@@ -147,3 +147,32 @@ describe("目標導向：交給我辦（2026-11-19）", () => {
     expect(g).toContain("成果報告");
   });
 });
+
+describe("🔍 先釐清（grill）段", () => {
+  const m = src.match(/function buildGrillGuide\(\)[^{]*\{[^`]*return `([\s\S]*?)\n`;/);
+  const grill = m ? m[1] : "";
+
+  it("buildGrillGuide 存在且接在 seed 組裝", () => {
+    expect(m).not.toBeNull();
+    expect(src).toContain("${buildHandoffGuide()}${buildGrillGuide()}");
+  });
+
+  it("要求時載入 grill-me；高風險附提議標記；先做便宜準備", () => {
+    expect(grill).toContain("grill-me");
+    expect(grill).toContain("=== GRILL OFFER ===");
+    expect(grill).toContain("=== END GRILL OFFER ===");
+    expect(grill).toContain("理由：");
+    expect(grill).toContain("便宜");
+    expect(grill).toContain("照假設直接做");
+  });
+
+  it("無人值守不提議", () => {
+    expect(grill).toMatch(/無人值守[^\n]*不附/);
+  });
+
+  it("派工手冊第 0 步第 4 點改指向先釐清段，舊的逐題句子移除", () => {
+    const guide = src.match(/function buildDispatchGuide\(\)[^{]*\{[^`]*return `([\s\S]*?)\n`;/)![1];
+    expect(guide).toContain("🔍 先釐清");
+    expect(guide).not.toContain("才逐題追問");
+  });
+});
