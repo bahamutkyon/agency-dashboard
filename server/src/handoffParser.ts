@@ -1,6 +1,10 @@
 // server/src/handoffParser.ts
 /** 專案經理交接單：=== HANDOFF === … === END HANDOFF ===。多個取最後一個；以字元（code point）截斷。 */
-export const HANDOFF_MAX = 2000;
+/**
+ * 硬上限。PM 手冊寫「2000 字內」是軟目標；PM 數不準字，12-06 實測 5/5 真實交接單寫到
+ * 2,095–2,365 字，舊上限 2000 每次都把最後一段 📎 重要資料（路徑/連結）切掉。留足餘裕。
+ */
+export const HANDOFF_MAX = 4000;
 const TRUNC_MARK = "…（已截斷）";
 const RE = /=== HANDOFF ===\s*\n([\s\S]*?)\n=== END HANDOFF ===/g;
 

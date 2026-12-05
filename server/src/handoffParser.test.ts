@@ -21,6 +21,14 @@ describe("parseHandoff", () => {
     expect([...out].length).toBe(HANDOFF_MAX + "…（已截斷）".length);
     expect(out.endsWith("…（已截斷）")).toBe(true);
   });
+  it("PM 照手冊「2000 字內」寫但超出一點（實測 2,095–2,365 字）→ 完整帶入不截斷", () => {
+    // 12-06 實測：5/5 真實交接單都超過 2000 被切，掉的都是最後一段 📎 重要資料（路徑/連結）。
+    // 手冊的 2000 是軟目標，硬上限要留足餘裕。
+    const body = "🎯 目標：x\n" + "字".repeat(2400) + "\n📎 重要資料：`lpaudio/research/x.md`";
+    const out = parseHandoff(wrap(body))!;
+    expect(out).toBe(body);
+    expect(out.endsWith("`lpaudio/research/x.md`")).toBe(true);
+  });
   it("emoji 不會被切成半個字元", () => {
     const out = parseHandoff(wrap("😀".repeat(HANDOFF_MAX + 1)))!;
     expect(out.startsWith("😀".repeat(HANDOFF_MAX))).toBe(true);
