@@ -18,6 +18,9 @@ interface ComposerProps {
   showNotePicker: boolean;
   setShowNotePicker: (v: boolean) => void;
   attachNote: (n: Note) => void;
+  // 🔥 先拷問（只在 PM 對話傳入 onToggleGrill）：下一則訊息請 PM 先逐題釐清，送出後由呼叫端關閉
+  grillNext?: boolean;
+  onToggleGrill?: () => void;
 }
 
 /** 輸入區：textarea（"/" 叫出範本、Enter 送出）+ 範本/筆記下拉 + 筆記/送出按鈕。 */
@@ -25,6 +28,7 @@ export function Composer({
   input, setInput, inputRef, status, onSend,
   showPicker, setShowPicker, setPickerFilter, visibleTemplates, insertTemplate,
   notes, showNotePicker, setShowNotePicker, attachNote,
+  grillNext, onToggleGrill,
 }: ComposerProps) {
   const busy = status === "busy" || status === "starting";
   return (
@@ -103,6 +107,16 @@ export function Composer({
           // 思考中也能打字：伺服器會把這時送出的訊息排隊，等這輪回完再送（AgentSession queue）
         />
         <div className="flex flex-col gap-1">
+          {onToggleGrill && (
+            <button
+              onClick={onToggleGrill}
+              aria-pressed={!!grillNext}
+              className={`px-3 py-1 rounded text-xs ${grillNext ? "bg-amber-600 text-white" : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300"}`}
+              title="下一則訊息請專案經理先一題一題問清楚再做（送出後自動關閉）"
+            >
+              🔥 先拷問
+            </button>
+          )}
           <button
             onClick={() => setShowNotePicker(!showNotePicker)}
             disabled={notes.length === 0}

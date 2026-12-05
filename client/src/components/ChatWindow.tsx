@@ -23,6 +23,7 @@ import { useSessionSummary } from "../hooks/useSessionSummary";
 import { useProjects } from "../hooks/useProjects";
 import { HandoffCard } from "./HandoffCard";
 import { HandoffBar } from "./HandoffBar";
+import { withGrillRequest } from "../lib/grillOffer";
 
 interface Props {
   sessionId: string;
@@ -205,11 +206,14 @@ export function ChatWindow({
     getSocket().emit("session:send", opts.handoff ? { sessionId, text, handoff: true } : { sessionId, text });
   };
 
+  // 🔥 先拷問：只對下一則訊息生效（送出後自動關閉）
+  const [grillNext, setGrillNext] = useState(false);
   const send = () => {
     const text = input.trim();
     if (!text) return;
-    sendText(text);
+    sendText(grillNext ? withGrillRequest(text) : text);
     setInput("");
+    setGrillNext(false);
   };
 
   // 專案經理一句話交接：本場是否已交接（來源場次）、收到交接事件後重抓交接卡、伺服器回報的交接失敗。
@@ -600,6 +604,7 @@ export function ChatWindow({
         onCopy={copy}
         onEditResend={editAndResend}
         onRegenerate={regenerate}
+        onQuickReply={agentId === "agents-orchestrator" ? (t) => sendText(t) : undefined}
       />
 
       {autonomyRun && !["done", "stopped", "budget_exhausted", "error"].includes(autonomyRun.status) && (
@@ -622,6 +627,8 @@ export function ChatWindow({
         showNotePicker={showNotePicker}
         setShowNotePicker={setShowNotePicker}
         attachNote={attachNote}
+        grillNext={grillNext}
+        onToggleGrill={agentId === "agents-orchestrator" ? () => setGrillNext((v) => !v) : undefined}
       />
     </div>
     </>

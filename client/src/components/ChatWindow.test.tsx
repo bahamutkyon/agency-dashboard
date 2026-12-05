@@ -315,3 +315,35 @@ describe("ChatWindow — 斷線重連補抓訊息", () => {
     await waitFor(() => expect(setMessages).toHaveBeenCalledWith(fresh));
   });
 });
+
+describe("ChatWindow — 🔥 先拷問", () => {
+  const PM_PROPS = { sessionId: "pm_1", agentId: "agents-orchestrator", agentName: "專案經理" };
+  function setupSocket() {
+    const sock = { on: vi.fn(), off: vi.fn(), emit: vi.fn() };
+    vi.mocked(getSocket).mockReturnValue(sock as any);
+    return sock;
+  }
+  const typeAndSend = (text: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/跟這位員工說話/), { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "送出" }));
+  };
+
+  it("開啟後下一則訊息帶先釐清前綴，送出後自動關閉", async () => {
+    mockUseAutonomy.mockReturnValue(makeAutonomyReturn());
+    const sock = setupSocket();
+    render(<ChatWindow {...PM_PROPS} />);
+    fireEvent.click(await screen.findByRole("button", { name: /先拷問/ }));
+    typeAndSend("規劃新頻道");
+    expect(sock.emit).toHaveBeenCalledWith("session:send", { sessionId: "pm_1", text: "🔥 先釐清（grill me）\n規劃新頻道" });
+    expect(screen.getByRole("button", { name: /先拷問/ })).toHaveAttribute("aria-pressed", "false");
+    typeAndSend("第二句");
+    expect(sock.emit).toHaveBeenLastCalledWith("session:send", { sessionId: "pm_1", text: "第二句" });
+  });
+
+  it("非專案經理不顯示先拷問", async () => {
+    mockUseAutonomy.mockReturnValue(makeAutonomyReturn());
+    setupSocket();
+    render(<ChatWindow {...BASE_PROPS} />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /先拷問/ })).toBeNull());
+  });
+});
