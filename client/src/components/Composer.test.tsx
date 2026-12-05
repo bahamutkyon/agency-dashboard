@@ -85,3 +85,21 @@ describe("Composer", () => {
     expect(p.insertTemplate).toHaveBeenCalled();
   });
 });
+
+describe("Composer：🔥 先拷問開關", () => {
+  it("沒給 onToggleGrill（非 PM 對話）時不顯示", () => {
+    render(<Composer {...baseProps()} />);
+    expect(screen.queryByRole("button", { name: /先拷問/ })).not.toBeInTheDocument();
+  });
+
+  it("切換並反映開啟狀態", () => {
+    const onToggleGrill = vi.fn();
+    const { rerender } = render(<Composer {...baseProps({ onToggleGrill, grillNext: false })} />);
+    const b = screen.getByRole("button", { name: /先拷問/ });
+    expect(b).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(b);
+    expect(onToggleGrill).toHaveBeenCalledOnce();
+    rerender(<Composer {...baseProps({ onToggleGrill, grillNext: true })} />);
+    expect(screen.getByRole("button", { name: /先拷問/ })).toHaveAttribute("aria-pressed", "true");
+  });
+});

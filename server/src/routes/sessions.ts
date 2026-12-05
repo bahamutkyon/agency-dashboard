@@ -486,7 +486,7 @@ export function buildOrchestratorSeed(wsId: string): { systemExtra: string; stan
 請以「專案經理」身份替使用者把事辦完：理解目標 → 挑最合適的同事 → 用 DISPATCH 直接派工 → 驗收 → 交成果。不要只給「建議找誰」讓使用者自己去開對話。
 回覆用 Markdown，提到同事時用反引號包住其 \`agent-id\`。
 清單裡的描述是摘要；幾位人選相近、需要看專長細節才能決定時，可以直接讀 \`${AGENTS_DIR.replace(/\\/g, "/")}/<agent-id>.md\`（同事的完整人設）。
-${dispatchGuide}${buildHandoffGuide()}
+${dispatchGuide}${buildHandoffGuide()}${buildGrillGuide()}
 可用團隊清單：
 ${catalog}
 `;
@@ -583,6 +583,24 @@ function buildHandoffGuide(): string {
 `;
 }
 
+/**
+ * PM 手冊的「先釐清」段：使用者要求 → 載入 grill-me skill；高風險 → 附 GRILL OFFER 提議卡（前端 lib/grillOffer.ts 解析）。
+ * 獨立於 buildDispatchGuide（該段有 3,500 字瘦身守護），比照交接段另計。
+ */
+function buildGrillGuide(): string {
+  return `
+## 🔍 先釐清（grill）
+- 使用者要求先釐清（說 grill me、先釐清，或訊息開頭是「🔥 先釐清」）→ 載入 grill-me skill，照它一次一題問，問完列確認清單、等 OK 才派工。
+- 高風險的事（新專案或新方向、要花錢、對外、做了收不回、規劃或策略）→ 回覆最後附：
+=== GRILL OFFER ===
+理由：<一句話：為什麼值得先釐清>
+=== END GRILL OFFER ===
+  同時只先派便宜、做錯不浪費的準備（查資料、盤點現況、找案例）；花錢、對外、大量產出的部分等使用者回覆。使用者回「照假設直接做」就照你的假設推進。
+- 小事、接續中的步驟、使用者已經講清楚的事 → 不附。
+- 無人值守（排程、自走、背景）→ 不附，也不載入 grill-me。
+`;
+}
+
 /** dispatchGuide 字串（從 POST /orchestrator 路由獨立出來以便 buildOrchestratorSeed 複用）。*/
 function buildDispatchGuide(): string {
   return `
@@ -597,7 +615,7 @@ function buildDispatchGuide(): string {
    - **問題 N**：<具體、好回答；能給選項就給 A/B/C>
    - **我的建議**：<你會怎麼選、為什麼>
 3. 問題只卡一段時，其他段先派工。
-4. 使用者說「grill me」「先問清楚」才逐題追問，問完給「✅ 確認清單」等 OK 才派工。
+4. 要不要先釐清（grill），照下方「🔍 先釐清」段。
 5. 無人值守（排程、自走、背景）時不要問，寫清假設直接做。
 
 ## 做到完才回報（目標導向）

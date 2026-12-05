@@ -87,3 +87,38 @@ describe("MessageList", () => {
     expect(screen.getByText(/好的，分析如下：/)).toBeInTheDocument();
   });
 });
+
+describe("MessageList：PM 先釐清提議卡", () => {
+  const offer = "先幫你查資料。\n\n=== GRILL OFFER ===\n理由：新頻道方向未定\n=== END GRILL OFFER ===";
+
+  it("提議標記顯示成卡片、原文隱藏、其餘內容保留", () => {
+    render(<MessageList {...baseProps()} onQuickReply={vi.fn()} messages={[msg("user", "規劃新頻道"), msg("assistant", offer)]} />);
+    expect(screen.getByText(/新頻道方向未定/)).toBeInTheDocument();
+    expect(screen.queryByText(/=== GRILL OFFER ===/)).not.toBeInTheDocument();
+    expect(screen.getByText(/先幫你查資料/)).toBeInTheDocument();
+  });
+
+  it("按「先釐清」「照假設直接做」送出對應文字", () => {
+    const onQuickReply = vi.fn();
+    render(<MessageList {...baseProps()} onQuickReply={onQuickReply} messages={[msg("user", "x"), msg("assistant", offer)]} />);
+    fireEvent.click(screen.getByRole("button", { name: "先釐清" }));
+    fireEvent.click(screen.getByRole("button", { name: "照假設直接做" }));
+    expect(onQuickReply).toHaveBeenNthCalledWith(1, "🔥 先釐清（grill me）");
+    expect(onQuickReply).toHaveBeenNthCalledWith(2, "照假設直接做");
+  });
+
+  it("之後已有使用者訊息 → 按鈕停用", () => {
+    render(<MessageList {...baseProps()} onQuickReply={vi.fn()} messages={[msg("assistant", offer), msg("user", "我自己回了")]} />);
+    expect(screen.getByRole("button", { name: "先釐清" })).toBeDisabled();
+  });
+
+  it("沒給 onQuickReply（非 PM 對話）→ 按鈕停用", () => {
+    render(<MessageList {...baseProps()} messages={[msg("assistant", offer)]} />);
+    expect(screen.getByRole("button", { name: "照假設直接做" })).toBeDisabled();
+  });
+
+  it("串流中（partial）不顯示卡片", () => {
+    render(<MessageList {...baseProps()} onQuickReply={vi.fn()} messages={[{ ...msg("assistant", offer), partial: true }]} />);
+    expect(screen.queryByRole("button", { name: "先釐清" })).not.toBeInTheDocument();
+  });
+});

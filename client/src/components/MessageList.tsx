@@ -1,6 +1,8 @@
 import { useMemo, useState, type RefObject } from "react";
 import { MarkdownView } from "./MarkdownView";
 import type { Msg } from "../hooks/useChatSession";
+import { parseGrillOffer, stripGrillOffers } from "../lib/grillOffer";
+import { GrillOfferCard } from "./GrillOfferCard";
 
 interface AgentLite { id: string; name: string; category: string }
 
@@ -149,14 +151,18 @@ interface MessageListProps {
   onCopy: (text: string) => void;
   onEditResend: (i: number) => void;
   onRegenerate: (i: number) => void;
+  /** PM 先釐清提議卡的快速回覆；只在 PM 對話傳入，沒傳則卡片按鈕停用。 */
+  onQuickReply?: (text: string) => void;
 }
 
 /** 訊息列表：氣泡渲染、FORK 分支建議、轉交、複製/編輯重送/再試一次。 */
 export function MessageList({
   scrollerRef, messages, agentName, agents, status,
   dismissedForks, onDismissFork, onAcceptFork, onHandoff,
-  onCopy, onEditResend, onRegenerate,
+  onCopy, onEditResend, onRegenerate, onQuickReply,
 }: MessageListProps) {
+  // 提議卡只有「之後還沒有使用者訊息」的才可按（按過鈕或自己打字回覆後停用）
+  const lastUserIdx = messages.map((x) => x.role).lastIndexOf("user");
   return (
     <div ref={scrollerRef} className="flex-1 overflow-y-auto p-4 space-y-3">
       {messages.length === 0 && (
@@ -199,6 +205,9 @@ export function MessageList({
         if (m.role === "assistant") cleanContent = cleanContent.replace(/=== DISPATCH ===[\s\S]*?=== END DISPATCH ===/g, "").trim();
         // 移除 ACTION 區塊標記（已由 ActionApprovalCard 呈現），避免泡泡出現結構化協議原文
         if (m.role === "assistant") cleanContent = cleanContent.replace(/=== ACTION ===[\s\S]*?=== END ACTION ===/g, "").trim();
+        // 先釐清提議（GRILL OFFER）改由提議卡呈現；串流中不顯示卡片
+        const grill = m.role === "assistant" && !m.partial ? parseGrillOffer(m.content) : null;
+        if (m.role === "assistant") cleanContent = stripGrillOffers(cleanContent);
         // 移除 [[SELF_WALK]] 標記行（自走迴圈已由 AutonomyPanel 啟動，標記本身無需顯示）
         if (m.role === "assistant") cleanContent = cleanContent.replace(/^\[\[SELF_WALK\]\]\n?/, "").trim();
         return (
@@ -232,6 +241,9 @@ export function MessageList({
                 dismissed={dismissedForks.has(i)}
                 onDismiss={() => onDismissFork(i)}
               />
+            )}
+            {grill && (
+              <GrillOfferCard reason={grill.reason} active={!!onQuickReply && i > lastUserIdx} onPick={(t) => onQuickReply?.(t)} />
             )}
 
             {/* per-message actions */}
